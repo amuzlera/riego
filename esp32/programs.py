@@ -138,10 +138,12 @@ def _program_key(program_id, anchor_day, period_index, start, end):
 
 
 class WeeklyProgramScheduler:
-    def __init__(self, device, storage_path="programs.json", tz_offset_seconds=-10800):
+    def __init__(self, device, storage_path="programs.json", tz_offset_seconds=-10800, irrigation_exempt_pins=("zona6",)):
         self.device = device
         self.storage_path = storage_path
         self.tz_offset_seconds = int(tz_offset_seconds)
+        self.irrigation_enabled = True
+        self.irrigation_exempt_pins = tuple(irrigation_exempt_pins)
         self.programs = []
         self.active_windows = {}
         self.pin_ref_counts = {}
@@ -150,6 +152,7 @@ class WeeklyProgramScheduler:
 
     def _snapshot(self):
         return {
+            "irrigation_enabled": self.irrigation_enabled,
             "next_id": self._next_id,
             "programs": self.programs,
         }
@@ -163,10 +166,6 @@ class WeeklyProgramScheduler:
             import uos as os
         except ImportError:
             import os
-        try:
-            os.remove(self.storage_path)
-        except Exception:
-            pass
         os.rename(tmp_path, self.storage_path)
 
     def _load_from_disk(self):
@@ -184,6 +183,8 @@ class WeeklyProgramScheduler:
         except Exception:
             self._next_id = 1
 
+        self.irrigation_enabled = data.get("irrigation_enabled", True) is not False
+
         raw_programs = data.get("programs", [])
         if isinstance(raw_programs, list):
             self.programs = []
@@ -192,6 +193,25 @@ class WeeklyProgramScheduler:
                     self.programs.append(_normalize_program(item))
                 except Exception:
                     continue
+
+    def set_irrigation_enabled(self, enabled):
+        if not isinstance(enabled, bool):
+            raise ValueError("enabled debe ser booleano")
+        previous = self.irrigation_enabled
+        self.irrigation_enabled = enabled
+        try:
+            self._save_to_disk()
+        except Exception:
+            self.irrigation_enabled = previous
+            raise
+        # Stop active scheduled irrigation immediately, even without a valid clock.
+        if not enabled:
+            for key in list(self.active_windows):
+                pin = self.active_windows[key]["pin"]
+                if pin not in self.irrigation_exempt_pins:
+                    self._decrement_pin(pin)
+                    self.active_windows.pop(key, None)
+        self.reconcile()
 
     def _allocate_id(self):
         program_id = self._next_id
@@ -308,6 +328,8 @@ class WeeklyProgramScheduler:
 
         desired = {}
         for program in self.programs:
+            if not self.irrigation_enabled and program.get("pin") not in self.irrigation_exempt_pins:
+                continue
             periods = program.get("periods", []) or []
             for index, period in enumerate(periods):
                 active, payload = self._should_run_period(

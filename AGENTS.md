@@ -62,6 +62,28 @@ Relevamiento: 2026-10-26, código local sobre commit `d0e71d1`.
 - Pruebas actuales: 15 pruebas con unittest (6 de proxy y 9 de recuperación).
   El entorno Conda `riego` contiene FastAPI/httpx para ejecutarlas.
 
+## Actualización 2026-11-10: pausa de programas de riego
+
+- UI con botón «Habilitar/Deshabilitar riego». Pausa los programas de zona1–zona5;
+  zona6 («Luces») queda exenta. Los controles manuales y jobs siguen disponibles.
+- El ESP32 guarda `irrigation_enabled` en `programs.json` sin cambiar los programas
+  ni sus flags individuales. Archivos anteriores asumen riego habilitado.
+- Deshabilitar apaga inmediatamente las ventanas de riego activas; habilitar
+  reconcilia la hora actual y puede iniciar una franja que ya esté en curso.
+- API nueva `PUT /irrigation` con `{"enabled": false|true}`, proxy en
+  `PUT /devices/{name}/irrigation`. GET `/programs` y `/pins` informan
+  `irrigation_enabled`; la UI actualiza el indicador con el polling de pines.
+- Exención de zona6 definida por `irrigation_exempt_pins` del scheduler.
+- Instalados `programs.py` y `http_server.py` en ESP32; backend/UI desplegados con
+  Docker Compose en puerto 8002.
+- Incidente tras carga manual de `programs.py`: mantenimiento informó
+  `controller=failed`, `OSError(5,)`. Se respaldaron archivos y programas en
+  `.local-backups/incident-20261110/` (ignorado). Reiniciar recuperó la API;
+  diagnóstico temporal no reprodujo el error y se retiró. Causa no determinada.
+  `programs.json` comparado byte a byte, intacto: «Luces» diario 19:00–23:00.
+  No confundir el servidor HTTP antiguo (sin endpoint nuevo) con la causa del
+  fallo de arranque: no hay evidencia de esa relación.
+
 ## Alcance y estado del relevamiento
 
 - Proyecto local en `/home/amuzlera/project/riego`.
@@ -247,10 +269,12 @@ del próximo ciclo. Jobs y programas no tienen coordinación entre sí.
 ## Comportamiento de la UI
 
 - JavaScript directo, sin npm ni herramientas de build; fetch al mismo origen.
-- Selector de dispositivo, control de zonas, encendido por minutos (20 por
+- Selector de dispositivo, control de zonas, encendido por minutos (10 por
   defecto), formulario CRUD de programas y resumen semanal por día.
 - La UI convierte minutos a segundos antes de enviar `run_for`.
-- Consulta pines cada 5 s; reconstruye tarjetas e inputs en cada respuesta.
+- Consulta pines cada 5 s; actualiza estado y metadatos sin recrear los inputs
+  de duración, conservando valor y foco durante la edición en PC y móvil.
+  Al cambiar de dispositivo se crean tarjetas con el valor inicial de 10 min.
 - Los programas se consultan al cargar, cambiar dispositivo, actualizar o guardar;
   su indicador de ejecución no tiene actualización periódica propia.
 - «Consultar sensor» obtiene **la última lectura persistida en la PC** mediante

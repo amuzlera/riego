@@ -4,6 +4,8 @@ const state = {
   pins: [],
   programs: [],
   activePrograms: {},
+  irrigationEnabled: null,
+  irrigationBusy: false,
   editingProgramId: null,
 };
 
@@ -26,6 +28,8 @@ const els = {
   envTemperature: document.getElementById("envTemperature"),
   envHumidity: document.getElementById("envHumidity"),
   envTime: document.getElementById("envTime"),
+  irrigationButton: document.getElementById("irrigationButton"),
+  irrigationStatus: document.getElementById("irrigationStatus"),
   programsRefreshButton: document.getElementById("programsRefreshButton"),
   programForm: document.getElementById("programForm"),
   programId: document.getElementById("programId"),
@@ -334,7 +338,17 @@ function isProgramActive(program) {
   return Object.keys(state.activePrograms || {}).some((key) => key.startsWith(prefix));
 }
 
+function renderIrrigation(enabled) {
+  state.irrigationEnabled = typeof enabled === "boolean" ? enabled : null;
+  els.irrigationButton.disabled = state.irrigationBusy || state.irrigationEnabled === null;
+  els.irrigationButton.textContent = enabled ? "Deshabilitar riego" : "Habilitar riego";
+  els.irrigationStatus.textContent = state.irrigationEnabled === null
+    ? "Riego: estado no disponible"
+    : enabled ? "Riego habilitado" : "Riego deshabilitado por lluvia";
+}
+
 function renderPrograms(payload) {
+  renderIrrigation(payload?.irrigation_enabled);
   state.programs = payload?.programs || [];
   state.activePrograms = payload?.active || {};
   renderSchedule();
@@ -410,7 +424,20 @@ function renderPins(pinsResponse) {
   const pins = pinsResponse?.pins || {};
   const entries = Object.entries(pins);
 
-  els.pinsGrid.innerHTML = "";
+  // Keep the same inputs during polling so edits and mobile keyboards survive.
+  if (els.pinsGrid.dataset.device !== state.deviceName) {
+    els.pinsGrid.replaceChildren();
+    els.pinsGrid.dataset.device = state.deviceName || "";
+  }
+  const cards = new Map(
+    Array.from(els.pinsGrid.children)
+      .filter((card) => card.dataset.pinName)
+      .map((card) => [card.dataset.pinName, card])
+  );
+  const names = new Set(entries.map(([name]) => name));
+  for (const [name, card] of cards) {
+    if (!names.has(name)) card.remove();
+  }
 
   if (entries.length === 0) {
     els.pinsGrid.innerHTML = `
@@ -422,10 +449,23 @@ function renderPins(pinsResponse) {
     return;
   }
 
+  if (cards.size === 0) els.pinsGrid.replaceChildren();
+
   for (const [name, pin] of entries) {
     const on = pinIsOn(pin);
+    const existingCard = cards.get(name);
+    if (existingCard) {
+      const pill = existingCard.querySelector(".pill");
+      pill.className = `pill ${on ? "on" : "off"}`;
+      pill.textContent = pinStateLabel(pin);
+      existingCard.querySelector('[data-action="toggle"]').textContent = pinActionLabel(pin);
+      existingCard.querySelector(".pin-meta").textContent =
+        `GPIO ${pin.pin}${pin.active_low ? " · relé inverso" : " · relé directo"}`;
+      continue;
+    }
     const card = document.createElement("div");
     card.className = "card";
+    card.dataset.pinName = name;
     card.innerHTML = `
       <div class="card-head">
         <div>
@@ -438,7 +478,7 @@ function renderPins(pinsResponse) {
         <button class="button toggle" data-action="toggle" data-pin="${name}">${pinActionLabel(pin)}</button>
       </div>
       <div class="runfor-row">
-        <input class="duration" type="number" min="1" step="1" value="20" data-duration-for="${name}" />
+        <input class="duration" type="number" min="1" step="1" value="10" data-duration-for="${name}" />
         <span class="duration-unit">min</span>
         <button class="button ghost" data-action="run_for" data-pin="${name}">Encender</button>
       </div>
@@ -470,6 +510,7 @@ async function loadPins() {
   if (!state.deviceName) return;
   setStatus(`Conectando a ${state.deviceName}...`);
   const data = await api(`/devices/${encodeURIComponent(state.deviceName)}/pins`);
+  renderIrrigation(data.irrigation_enabled);
   state.pins = data.pins || {};
   renderPins(data);
   renderProgramPinOptions();
@@ -603,6 +644,7 @@ async function deleteProgram(programId) {
 
 els.deviceSelect.addEventListener("change", async () => {
   state.deviceName = els.deviceSelect.value;
+  renderIrrigation(null);
   const device = state.devices.find((d) => d.name === state.deviceName);
   renderMeta(device);
   await loadPins();
@@ -611,6 +653,29 @@ els.deviceSelect.addEventListener("change", async () => {
 
 els.refreshButton.addEventListener("click", async () => {
   await loadDevices();
+});
+
+els.irrigationButton.addEventListener("click", async () => {
+  if (state.irrigationBusy || state.irrigationEnabled === null || !state.deviceName) return;
+  const device = state.deviceName;
+  const enabled = !state.irrigationEnabled;
+  state.irrigationBusy = true;
+  els.irrigationButton.disabled = true;
+  try {
+    const data = await api(`/devices/${encodeURIComponent(device)}/irrigation`, {
+      method: "PUT", body: JSON.stringify({ enabled }),
+    });
+    if (device !== state.deviceName) return;
+    renderIrrigation(data.irrigation_enabled);
+    await loadPrograms();
+    await loadPins();
+  } catch (error) {
+    setStatus("Error cambiando el estado del riego", "error");
+    log({ error: error.message });
+  } finally {
+    state.irrigationBusy = false;
+    els.irrigationButton.disabled = state.irrigationBusy || state.irrigationEnabled === null;
+  }
 });
 
 els.programsRefreshButton.addEventListener("click", async () => {
@@ -696,7 +761,7 @@ els.pinsGrid.addEventListener("click", async (event) => {
   try {
     if (action === "run_for") {
       const durationInput = document.querySelector(`[data-duration-for="${pin}"]`);
-      await runForPin(pin, durationInput ? durationInput.value : 20);
+      await runForPin(pin, durationInput ? durationInput.value : 10);
     } else {
       await togglePin(pin, action);
     }

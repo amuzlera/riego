@@ -193,7 +193,8 @@ async def handle_client(reader, writer, device, action_registry, scheduler, prog
             writer.write(_json_response(200, payload).encode())
 
         elif route == "/pins" and method == "GET":
-            writer.write(_json_response(200, {"ok": True, "pins": device.list_outputs()}).encode())
+            writer.write(_json_response(200, {"ok": True, "pins": device.list_outputs(),
+                "irrigation_enabled": program_scheduler.irrigation_enabled}).encode())
 
         elif route.startswith("/pins/"):
             parts = route.strip("/").split("/")
@@ -267,11 +268,21 @@ async def handle_client(reader, writer, device, action_registry, scheduler, prog
             }
             writer.write(_json_response(200, payload).encode())
 
+        elif route == "/irrigation" and method == "PUT":
+            try:
+                program_scheduler.set_irrigation_enabled(body.get("enabled"))
+                writer.write(_json_response(200, {
+                    "ok": True, "irrigation_enabled": program_scheduler.irrigation_enabled,
+                }).encode())
+            except ValueError as exc:
+                writer.write(_json_response(400, {"ok": False, "error": str(exc)}).encode())
+
         elif route == "/programs" and method == "GET":
             writer.write(_json_response(200, {
                 "ok": True,
                 "programs": program_scheduler.list_programs(),
                 "active": program_scheduler.active_programs(),
+                "irrigation_enabled": program_scheduler.irrigation_enabled,
             }).encode())
 
         elif route == "/programs" and method == "POST":

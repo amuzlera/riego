@@ -82,6 +82,9 @@ class Esp32Client:
     async def environment(self):
         return await self._request("GET", "/environment")
 
+    async def set_irrigation(self, enabled):
+        return await self._request("PUT", "/irrigation", json_body={"enabled": enabled})
+
     async def list_programs(self):
         return await self._request("GET", "/programs")
 

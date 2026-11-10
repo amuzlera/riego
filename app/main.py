@@ -13,6 +13,7 @@ from .esp32_client import Esp32Client
 from .files_api import router as files_router
 from .schemas import (
     ActionRequest,
+    IrrigationRequest,
     DeviceCreate,
     DeviceUpdate,
     ExecuteRequest,
@@ -387,6 +388,16 @@ async def device_latest_reading(name: str, sensor: str | None = None):
     if reading is None:
         raise HTTPException(status_code=404, detail="reading_not_found")
     return {"ok": True, "device": name, "reading": reading}
+
+
+@app.put("/devices/{name}/irrigation")
+async def device_irrigation(name: str, payload: IrrigationRequest):
+    device = _ensure_device(name)
+    try:
+        response = await Esp32Client(device).set_irrigation(payload.enabled)
+        return _response_from_httpx(response)
+    except httpx.RequestError as exc:
+        return _offline_response(device, exc)
 
 
 @app.get("/devices/{name}/programs")

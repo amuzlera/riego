@@ -69,3 +69,7 @@ class SensorReading(BaseModel):
     temperature: Optional[float] = None
     humidity: Optional[float] = None
     data: Dict[str, Any] = Field(default_factory=dict)
+
+
+class IrrigationRequest(BaseModel):
+    enabled: bool
