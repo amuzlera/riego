@@ -11,6 +11,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .esp32_client import Esp32Client
 from .files_api import router as files_router
+from .program_events import router as program_events_router, poll_program_events
 from .schemas import (
     ActionRequest,
     IrrigationRequest,
@@ -27,12 +28,32 @@ from .storage import reading_store, store
 
 app = FastAPI(title="Riego v3 Backend")
 app.include_router(files_router)
+app.include_router(program_events_router)
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 SENSOR_POLL_INTERVAL_SECONDS = 600
 SENSOR_POLL_NAME = "temp_humedad"
 
 _sensor_poll_task: asyncio.Task[None] | None = None
+_program_event_task: asyncio.Task[None] | None = None
+
+
+@app.on_event("startup")
+async def startup_program_events():
+    global _program_event_task
+    _program_event_task = asyncio.create_task(poll_program_events())
+
+
+@app.on_event("shutdown")
+async def shutdown_program_events():
+    global _program_event_task
+    if _program_event_task is not None:
+        _program_event_task.cancel()
+        try:
+            await _program_event_task
+        except asyncio.CancelledError:
+            pass
+        _program_event_task = None
 
 if STATIC_DIR.exists():
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")

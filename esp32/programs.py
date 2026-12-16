@@ -10,6 +10,66 @@ except ImportError:
 
 from time_utils import local_time_is_plausible, now_local
 
+try:
+    import uos as os
+except ImportError:
+    import os
+
+
+class ProgramEventLog:
+    """Small persistent journal; failures must never interrupt relay control."""
+
+    def __init__(self, path, tz_offset_seconds, max_entries=100):
+        self.path = path
+        self.tz_offset_seconds = tz_offset_seconds
+        self.max_entries = max_entries
+        self.events = []
+        self.next_id = 1
+        self.stream = "".join("%02x" % value for value in os.urandom(8))
+        self.error = None
+        try:
+            with open(path, "r") as source:
+                payload = json.loads(source.read())
+            if not isinstance(payload["stream"], str) or not isinstance(payload["events"], list):
+                raise ValueError("invalid_event_log")
+            self.stream = payload["stream"]
+            self.next_id = int(payload["next_id"])
+            self.events = payload["events"][-max_entries:]
+        except OSError:
+            pass
+        except Exception as exc:
+            self.error = repr(exc)
+
+    def record(self, event, **details):
+        try:
+            current = now_local(self.tz_offset_seconds)
+            timestamp = None
+            if current and current[0] >= 2024:
+                timestamp = "{:04d}-{:02d}-{:02d}T{:02d}:{:02d}:{:02d}".format(*current[:6])
+            entry = {
+                "id": self.next_id, "event": event, "recorded_at": timestamp,
+                "timezone_offset_seconds": self.tz_offset_seconds,
+            }
+            entry.update(details)
+            self.next_id += 1
+            self.events.append(entry)
+            self.events = self.events[-self.max_entries:]
+            payload = json.dumps(self.snapshot())
+            while len(payload.encode("utf-8")) > 32768 and len(self.events) > 1:
+                self.events.pop(0)
+                payload = json.dumps(self.snapshot())
+            with open(self.path + ".tmp", "w") as target:
+                target.write(payload)
+            os.rename(self.path + ".tmp", self.path)
+            self.error = None
+        except Exception as exc:
+            self.error = repr(exc)
+            print("Program event log error:", exc)
+
+    def snapshot(self):
+        return {"stream": self.stream, "next_id": self.next_id,
+                "events": list(self.events), "error": self.error}
+
 
 DAY_MAP = {
     "lunes": 0,
@@ -149,6 +209,9 @@ class WeeklyProgramScheduler:
         self.pin_ref_counts = {}
         self._next_id = 1
         self._load_from_disk()
+        directory = storage_path.rsplit("/", 1)[0] + "/" if "/" in storage_path else ""
+        self.event_log = ProgramEventLog(directory + "program_events.json", self.tz_offset_seconds)
+        self.event_log.record("scheduler_started")
 
     def _snapshot(self):
         return {
@@ -204,13 +267,14 @@ class WeeklyProgramScheduler:
         except Exception:
             self.irrigation_enabled = previous
             raise
+        if previous != enabled:
+            self.event_log.record("irrigation_enabled" if enabled else "irrigation_disabled")
         # Stop active scheduled irrigation immediately, even without a valid clock.
         if not enabled:
             for key in list(self.active_windows):
                 pin = self.active_windows[key]["pin"]
                 if pin not in self.irrigation_exempt_pins:
-                    self._decrement_pin(pin)
-                    self.active_windows.pop(key, None)
+                    self._stop_window(key, "irrigation_disabled")
         self.reconcile()
 
     def _allocate_id(self):
@@ -302,17 +366,23 @@ class WeeklyProgramScheduler:
 
     def _increment_pin(self, pin):
         count = self.pin_ref_counts.get(pin, 0) + 1
-        self.pin_ref_counts[pin] = count
         if count == 1:
             self.device.on(pin)
+        self.pin_ref_counts[pin] = count
 
     def _decrement_pin(self, pin):
         count = self.pin_ref_counts.get(pin, 0)
         if count <= 1:
-            self.pin_ref_counts.pop(pin, None)
             self.device.off(pin)
+            self.pin_ref_counts.pop(pin, None)
             return
         self.pin_ref_counts[pin] = count - 1
+
+    def _stop_window(self, key, reason):
+        window = self.active_windows[key]
+        self._decrement_pin(window["pin"])
+        self.active_windows.pop(key)
+        self.event_log.record("program_stopped", reason=reason, window=key, **window)
 
     def reconcile(self):
         if not local_time_is_plausible(self.tz_offset_seconds):
@@ -341,21 +411,23 @@ class WeeklyProgramScheduler:
                     previous_weekday,
                 )
                 if active and payload:
-                    desired[payload["key"]] = payload["pin"]
+                    desired[payload["key"]] = {
+                        "pin": payload["pin"], "program_id": program["id"],
+                        "label": program.get("label", "")[:80],
+                        "start": period["start"], "end": period["end"],
+                    }
 
         current_keys = set(self.active_windows.keys())
         desired_keys = set(desired.keys())
 
         for key in desired_keys - current_keys:
-            pin = desired[key]
-            self.active_windows[key] = {"pin": pin}
-            self._increment_pin(pin)
+            window = desired[key]
+            self._increment_pin(window["pin"])
+            self.active_windows[key] = window
+            self.event_log.record("program_started", reason="schedule_active", window=key, **window)
 
         for key in current_keys - desired_keys:
-            pin = self.active_windows.get(key, {}).get("pin")
-            if pin:
-                self._decrement_pin(pin)
-            self.active_windows.pop(key, None)
+            self._stop_window(key, "schedule_end_or_change")
 
     def active_programs(self):
         return dict(self.active_windows)

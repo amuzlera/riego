@@ -129,3 +129,27 @@ Consultar la ultima lectura guardada:
 ```bash
 curl http://127.0.0.1:8000/devices/esp32-lab/readings/latest?sensor=temp_humedad
 ```
+
+## Historial de programas
+
+`storage/` contiene datos locales y se ignora en Git. Para una instalación nueva,
+crear la carpeta y copiar `app/devices.json` a `storage/devices.json`, ajustando
+los dispositivos al entorno. Los historiales se crean al recibir datos.
+
+Los programas se ejecutan en ESP32. Con el firmware de registro instalado, el
+backend descarga `program_events.json` por mantenimiento (puerto 81), verifica
+su checksum y copia sus eventos cada 60 segundos a `storage/program_events.json`
+(en Docker, `/data/program_events.json`). El path se puede configurar con
+`RIEGO_PROGRAM_EVENTS_FILE`; por defecto usa el directorio de las lecturas.
+Montar **la carpeta** `/data`, porque el archivo se reemplaza de forma atómica.
+
+Consulta: `GET /devices/esp32-lab/program-events`. Sincroniza y devuelve el historial;
+`?sync=false` devuelve solo lo ya guardado. Si no responde el dispositivo, conserva
+el historial con `sync_error`. Retiene 5.000 eventos por dispositivo y evita
+reescribir el archivo si no hay cambios. `last_updated_at` indica la última
+actualización del archivo, no el último intento de comunicación.
+
+El ESP32 retiene 100 eventos o 32 KiB. `missing_events` indica huecos detectados
+cuando rotó eventos antes de copiarlos. Los eventos llevan hora local y offset;
+no se crean eventos históricos anteriores a instalar el registro. Las acciones
+manuales y la confirmación física de circulación de agua no están registradas.

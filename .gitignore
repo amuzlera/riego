@@ -2,6 +2,9 @@
 config.py
 recovery_config.json
 .local-backups/
+/storage/
+program_events.json
+program_events.json.tmp
 
 # Byte-compiled / optimized / DLL files
 __pycache__/

@@ -84,6 +84,51 @@ Relevamiento: 2026-10-26, código local sobre commit `d0e71d1`.
   No confundir el servidor HTTP antiguo (sin endpoint nuevo) con la causa del
   fallo de arranque: no hay evidencia de esa relación.
 
+## Actualización 2026-12-16: historial de ejecución de programas
+
+- `storage/` completo queda ignorado por Git y fuera del índice: dispositivos,
+  lecturas e historial de programas son datos locales persistentes. Retirar del
+  índice conserva los archivos del despliegue; no borra el historial de Git.
+  Para un despliegue nuevo, crear `storage/` y copiar `app/devices.json` como
+  configuración inicial de dispositivos, ajustando host y clave locales.
+- La ejecución sigue en ESP32. `programs.py` incluye `ProgramEventLog`, guardado en
+  `program_events.json` junto a `programs.json`: últimos 100 eventos, hasta 32 KiB.
+  Escribe por transición, con temporal y rename; errores de escritura se informan
+  sin impedir el control de relés. El log se mantiene separado de los programas.
+- Eventos: `scheduler_started`, `program_started`, `program_stopped`,
+  `irrigation_enabled` y `irrigation_disabled`. Cada franja conserva ID/nombre del
+  programa, pin, horario, motivo, fecha local y offset. Fecha nula sin reloj válido.
+  Inicio/fin son transiciones del scheduler; con superposiciones el pin puede
+  seguir encendido. No es medición de caudal ni historial de órdenes manuales.
+- Reinicios generan `scheduler_started`; un corte abrupto puede dejar un inicio
+  sin final. No se reconstruyen ejecuciones previas a instalar este registro.
+- Firmware: lectura por mantenimiento `GET /files/program_events.json` (puerto 81),
+  con checksum y autenticación ya existentes. Backend: `GET /devices/{name}/program-events`
+  sincroniza por defecto; `?sync=false` consulta solo la copia de la PC.
+- `app/program_events.py` sincroniza cada 60 s aun sin navegador, deduplica por
+  stream/ID y guarda hasta 5.000 eventos por dispositivo en
+  `storage/program_events.json`, ignorado por Git. `missing_events` cuenta huecos
+  por rotación previa a la copia. Los errores de escritura del ESP32 se imprimen
+  en su consola; la copia remota solo ve los eventos guardados exitosamente.
+  Sin ESP32 devuelve el archivo local y `sync_error`. Sin cambios no reescribe.
+- `RIEGO_PROGRAM_EVENTS_FILE` permite cambiar la ruta; por defecto queda junto a
+  `RIEGO_READINGS_FILE`. Escritura atómica: requiere montar la carpeta contenedora,
+  no el archivo individual. Compose externo actualizado de dos mounts individuales
+  a `./riego/storage:/data`. Respaldo previo en `.local-backups/events-20261216/`.
+- Incidente al instalar: se aceptó `programs.py`, la carga de `http_server.py`
+  devolvió 500 y luego dejaron de responder los puertos 80/81, incluido POST
+  /reset. Sin USB conectado. El usuario reinició físicamente: mantenimiento y
+  riego volvieron, con `programs.json` intacto y primer evento de arranque creado.
+  Causa sin determinar; ocurrió antes de pedir el reinicio para aplicar código.
+- Implementación final usa solo el cambio en `programs.py` del firmware; se retiró
+  el endpoint de eventos propuesto para `http_server.py`. El servidor remoto
+  sigue idéntico al respaldo previo, sin nueva carga ni reinicio adicional.
+  Se respaldaron ambos módulos, `programs.json` y `jobs.json` antes del despliegue.
+- El mantenimiento cubre errores Python de aplicación, pero comparte VM/heap/red
+  con ella: no garantiza recuperación remota ante un bloqueo de todo el equipo.
+- Verificación local: 30 pruebas aprobadas, incluido archivo con checksum por
+  puerto 81. Backend desplegado y registro de arranque verificado por Wi-Fi.
+
 ## Alcance y estado del relevamiento
 
 - Proyecto local en `/home/amuzlera/project/riego`.
@@ -132,7 +177,7 @@ No hay MQTT, base SQL, framework frontend ni compilación de assets.
 | `app/requirements.txt` | fastapi, uvicorn[standard], httpx, pydantic sin versiones fijadas |
 | `app/devices.json` | Dispositivos por defecto al ejecutar sin variables de entorno |
 | `storage/devices.json` | Otra copia de configuración, destinada a persistencia Docker |
-| `storage/readings.json` | Historial real de lecturas, versionado y mutable |
+| `storage/readings.json` | Historial real de lecturas, local, ignorado y mutable |
 | `esp32/boot.py` | Inicialización temprana de salidas al estado configurado |
 | `esp32/main.py` | Inicialización, Wi-Fi, NTP, restauración y bucles asíncronos |
 | `esp32/config.py.example` | Plantilla de red, autenticación y hardware |

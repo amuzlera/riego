@@ -135,3 +135,17 @@ python tools/verify_recovery_hardware.py --runtime
 Comprueba autenticación, archivos protegidos, rechazo de sintaxis inválida,
 lectura y reparación por Wi-Fi con controlador fallando, recuperación tras
 reiniciar y conservación de programas. Mantener USB disponible durante pruebas.
+
+## Historial de programas
+
+`programs.py` incorpora un registro independiente en `program_events.json`.
+Se consulta por `GET /files/program_events.json` en puerto 81, como cualquier
+archivo de mantenimiento (con checksum). Retiene hasta 100 eventos y 32 KiB; la PC puede archivarlos.
+Se escribe al iniciar el scheduler, entrar/salir de franjas y cambiar la pausa
+por lluvia. El reinicio se registra, pero un corte abrupto no produce un final
+para las franjas activas. Con franjas superpuestas, el final de una franja no
+significa necesariamente apagar el pin. Errores del log no detienen el control.
+
+Para instalar hace falta actualizar `programs.py` y reiniciar. El servidor HTTP
+existente no cambia; no sobrescribir programas, jobs ni el historial con plantillas.
+La PC descarga el log mediante la lectura de archivos de mantenimiento existente.
